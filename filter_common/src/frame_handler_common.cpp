@@ -186,10 +186,30 @@ auto FrameHandler::ChangeOutputFormat() -> bool {
                 break;
             }
 
+            /*
+             * madVR acquires a lock of the upstream source filter on every path that announces a new media type (QueryAccept(),
+             * ReceiveConnection() and Receive() of a sample carrying the media type), while the seeking thread holds that lock and
+             * waits for either this filter or madVR to flush. The connected media type can not tell if downstream already knows the
+             * candidate, because renderers drop fields in their counter proposal (madVR zeroes dwControlFlags). Thus compare with
+             * what we announced last time. Samples carry their own time stamps, so a mere frame rate change is not announced either
+             */
+            if (std::optional<CMediaType> announcedMediaType = AdjustConnectedMediaType(_filter._announcedOutputMediaType, outputMediaType)) {
+                reinterpret_cast<VIDEOINFOHEADER *>(announcedMediaType->Format())->AvgTimePerFrame =
+                    reinterpret_cast<const VIDEOINFOHEADER *>(_filter._announcedOutputMediaType.Format())->AvgTimePerFrame;
+
+                if (*announcedMediaType == _filter._announcedOutputMediaType) {
+                    Environment::GetInstance().Log(L"Output media type is already announced, keep the current output connection");
+                    isOutputMediaTypeSettled = true;
+                    break;
+                }
+            }
+
+            Environment::GetInstance().Log(L"Query downstream for the new output media type with the same sample layout");
             if (_filter.m_pOutput->GetConnected()->QueryAccept(&*adjustedMediaType) == S_OK) {
                 Environment::GetInstance().Log(L"Downstream accepts the new output media type with the same sample layout: output %ls",
                                                Format::LookupMediaSubtype(adjustedMediaType->subtype)->name);
                 _filter.m_pOutput->SetMediaType(&*adjustedMediaType);
+                _filter._announcedOutputMediaType = *adjustedMediaType;
                 _filter._outputVideoFormat = Format::GetVideoFormat(*adjustedMediaType, &AuxFrameServer::GetInstance());
                 isOutputMediaTypeSettled = true;
                 notifyChangedOutputMediaType = true;
@@ -213,6 +233,7 @@ auto FrameHandler::ChangeOutputFormat() -> bool {
                                                result);
                 if (result) {
                     _filter.m_pOutput->SetMediaType(&outputMediaType);
+                    _filter._announcedOutputMediaType = outputMediaType;
                     _filter._outputVideoFormat = Format::GetVideoFormat(outputMediaType, &AuxFrameServer::GetInstance());
                     notifyChangedOutputMediaType = true;
                 }

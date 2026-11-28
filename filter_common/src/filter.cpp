@@ -290,6 +290,10 @@ auto CSynthFilter::CompleteConnect(PIN_DIRECTION direction, IPin *pReceivePin) -
         }
     }
 
+    if (direction == PINDIR_OUTPUT) {
+        _announcedOutputMediaType = m_pOutput->CurrentMediaType();
+    }
+
     return __super::CompleteConnect(direction, pReceivePin);
 }
 

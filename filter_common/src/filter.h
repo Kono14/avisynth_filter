@@ -100,6 +100,7 @@ private:
 
     Format::VideoFormat _inputVideoFormat;
     Format::VideoFormat _outputVideoFormat;
+    CMediaType _announcedOutputMediaType;
 
     bool _isInputMediaTypeChanged = false;
     bool _needReloadScript = false;
