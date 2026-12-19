@@ -28,9 +28,9 @@ CSynthFilter::CSynthFilter(LPUNKNOWN pUnk, HRESULT *phr)
 CSynthFilter::~CSynthFilter() {
     Environment::GetInstance().Log(L"Destroy CSynthFilter: %p", this);
 
+    _remoteControl.reset();
     _numFilterInstances -= 1;
     if (_numFilterInstances == 0) {
-        _remoteControl.reset();
         frameHandler.reset();
         AuxFrameServer::Destroy();
         MainFrameServer::Destroy();
@@ -300,6 +300,16 @@ auto CSynthFilter::CompleteConnect(PIN_DIRECTION direction, IPin *pReceivePin) -
 
     return __super::CompleteConnect(direction, pReceivePin);
 }
+
+#ifdef AVSF_VAPOURSYNTH
+auto CSynthFilter::NewSegment(REFERENCE_TIME start, REFERENCE_TIME stop, double rate) -> HRESULT {
+    const HRESULT hr = __super::NewSegment(start, stop, rate);
+    if (SUCCEEDED(hr)) {
+        _remoteControl->SetPlaybackRate(rate);
+    }
+    return hr;
+}
+#endif
 
 auto CSynthFilter::StartStreaming() -> HRESULT {
     AuxFrameServer::GetInstance().ReloadScript(m_pInput->CurrentMediaType(), true);

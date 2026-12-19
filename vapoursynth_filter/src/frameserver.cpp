@@ -150,8 +150,8 @@ auto FrameServerBase::ReloadScript(const AM_MEDIA_TYPE &mediaType, bool ignoreDi
 
     bool toDisconnect = false;
 
-    if (!FrameServerCommon::GetInstance()._scriptPath.empty()) {
-        const std::string utf8Filename = ConvertWideToUtf8(FrameServerCommon::GetInstance()._scriptPath.native());
+    if (const auto path = FrameServerCommon::GetInstance().GetScriptPath(); !path.empty()) {
+        const std::string utf8Filename = ConvertWideToUtf8(path.native());
 
         if (AVSF_VPS_SCRIPT_API->evaluateFile(_vsScript, utf8Filename.c_str()) == 0) {
             _scriptClip = AVSF_VPS_SCRIPT_API->getOutputNode(_vsScript, 0);

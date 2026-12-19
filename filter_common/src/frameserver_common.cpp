@@ -6,6 +6,9 @@
 namespace SynthFilter {
 
 auto FrameServerCommon::SetScriptPath(const std::filesystem::path &scriptPath) -> void {
+#ifdef AVSF_VAPOURSYNTH
+    const std::lock_guard lock(_scriptPathMutex);
+#endif
     _scriptPath = scriptPath;
 }
 

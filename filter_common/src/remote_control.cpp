@@ -5,6 +5,9 @@
 #include "constants.h"
 #include "filter.h"
 
+#include <cmath>
+#include <limits>
+
 
 namespace SynthFilter {
 
@@ -12,25 +15,39 @@ RemoteControl::RemoteControl(CSynthFilter &filter)
     : _filter(filter) {}
 
 RemoteControl::~RemoteControl() {
-    if (_hWnd != nullptr) {
-        PostMessageW(_hWnd, WM_CLOSE, 0, 0);
-    }
-
+    // A window can be replaced while the graph is shutting down. Signal the
+    // thread independently of the current HWND, even before its queue exists.
     if (_msgThread.joinable()) {
+        _stopping = true;
+        SetEvent(_wake);
         _msgThread.join();
+    }
+    if (_wake) {
+        CloseHandle(_wake);
     }
 }
 
 auto RemoteControl::Start() -> void {
-    if (!_msgThread.joinable()) {
+    if (_wake && !_msgThread.joinable()) {
         _msgThread = std::thread(&RemoteControl::Run, this);
     }
 }
+
+#ifdef AVSF_VAPOURSYNTH
+auto RemoteControl::SetPlaybackRate(double rate) -> void {
+    if (_wake && std::isfinite(rate) && rate > 0 && _requestedRate.exchange(rate) != rate) {
+        SetEvent(_wake);
+    }
+}
+#endif
 
 auto CALLBACK RemoteControl::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> LRESULT {
     switch (uMsg) {
     case WM_COPYDATA: {
         const RemoteControl *rc = reinterpret_cast<const RemoteControl *>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        if (!rc || rc->_stopping || hWnd != rc->_hWnd) {
+            return FALSE;
+        }
         return rc->HandleCopyData(reinterpret_cast<HWND>(wParam), reinterpret_cast<const COPYDATASTRUCT *>(lParam));
     }
 
@@ -58,30 +75,11 @@ auto RemoteControl::Run() -> void {
         return;
     }
 
-    _hWnd = CreateWindowExA(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
-    if (_hWnd == nullptr) {
-        Environment::GetInstance().Log(L"Remote control Failed to create window: %5ld", GetLastError());
-        return;
-    }
-    SetWindowLongPtrW(_hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-
-    Environment::GetInstance().Log(L"Remote control started processing messages");
-
-    MSG msg;
-    BOOL msgRet;
-    while ((msgRet = GetMessageW(&msg, nullptr, 0, 0)) != 0) {
-        if (msgRet == -1) {
-            Environment::GetInstance().Log(L"Remote control message loop error: %5ld", GetLastError());
-            break;
-        }
-
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-
-    if (!DestroyWindow(_hWnd)) {
-        Environment::GetInstance().Log(L"Remote control failed to destroy window: %5ld", GetLastError());
-        return;
+    OpenWindow(_requestedRate.load());
+    if (_hWnd) {
+        RunMessageLoop();
+        DestroyWindow(_hWnd);
+        _hWnd = nullptr;
     }
 
     if (!UnregisterClassA(API_WND_CLASS_NAME, wc.hInstance)) {
@@ -92,6 +90,68 @@ auto RemoteControl::Run() -> void {
     Environment::GetInstance().Log(L"Remote control stopped");
 }
 
+auto RemoteControl::OpenWindow(double rate) -> void {
+    // SVP reads the source metadata only when discovering a remote window.
+    // Keep the old endpoint if Windows cannot create its replacement.
+    const HWND next = CreateWindowExA(0, API_WND_CLASS_NAME, nullptr, 0, 0, 0, 0, 0, nullptr, nullptr, g_hInst, nullptr);
+    if (!next) {
+        Environment::GetInstance().Log(L"Remote control failed to create window: %5ld", GetLastError());
+        return;
+    }
+    SetWindowLongPtrW(next, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    const HWND previous = _hWnd;
+    _announcedRate = rate;
+    _hWnd = next;
+    if (previous) {
+        DestroyWindow(previous);
+    }
+}
+
+auto RemoteControl::RunMessageLoop() -> void {
+    // Coalesce wheel steps and short holds. Never block the streaming thread
+    // on window creation or SVP's synchronous WM_COPYDATA requests.
+    constexpr ULONGLONG settleMs = 250;
+    ULONGLONG deadline = 0;
+    while (!_stopping) {
+        const auto now = GetTickCount64();
+        const DWORD timeout = !deadline ? INFINITE : (now < deadline ? static_cast<DWORD>(deadline - now) : 0);
+        const DWORD result = MsgWaitForMultipleObjectsEx(1, &_wake, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (_stopping) {
+            break;
+        }
+        if (result == WAIT_OBJECT_0) {
+            deadline = _requestedRate.load() == _announcedRate ? 0 : GetTickCount64() + settleMs;
+        } else if (result == WAIT_FAILED) {
+            Environment::GetInstance().Log(L"Remote control wait failed: %5ld", GetLastError());
+            break;
+        } else {
+            MSG msg;
+            if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (deadline && GetTickCount64() >= deadline && !_stopping) {
+                deadline = 0;
+                if (const double rate = _requestedRate.load(); rate != _announcedRate) {
+                    OpenWindow(rate);
+                }
+            }
+        }
+    }
+}
+
+auto RemoteControl::PlaybackFps() const -> int {
+    const int source = MainFrameServer::GetInstance().GetSourceAvgFrameRate();
+    const double effective = source * _announcedRate;
+    if (effective < 1 || effective > std::numeric_limits<int>::max()) {
+        return source;
+    }
+    return static_cast<int>(std::lround(effective));
+}
+
 auto RemoteControl::SendString(HWND hReceiverWindow, ULONG_PTR msgId, std::string_view data) const -> void {
     if (!hReceiverWindow) {
         return;
@@ -100,7 +160,7 @@ auto RemoteControl::SendString(HWND hReceiverWindow, ULONG_PTR msgId, std::strin
     const COPYDATASTRUCT copyData { .dwData = msgId, .cbData = static_cast<DWORD>(data.size()), .lpData = const_cast<char *>(data.data()) };
     SendMessageTimeoutA(hReceiverWindow,
                         WM_COPYDATA,
-                        reinterpret_cast<WPARAM>(_hWnd.load()),
+                        reinterpret_cast<WPARAM>(_hWnd),
                         reinterpret_cast<LPARAM>(&copyData),
                         SMTO_NORMAL | SMTO_ABORTIFHUNG,
                         REMOTE_CONTROL_SMTO_TIMEOUT_MS,
@@ -142,10 +202,17 @@ auto RemoteControl::HandleCopyData(HWND hSenderWindow, const COPYDATASTRUCT *cop
         return static_cast<LRESULT>(llMulDiv(_filter.GetInputFormat().pixelAspectRatioNum, PAR_SCALE_FACTOR, _filter.GetInputFormat().pixelAspectRatioDen, 0));
 
     case API_MSG_GET_CURRENT_INPUT_FPS:
-        return _filter.frameHandler->GetCurrentInputFrameRate();
+        // Preserve the measured rate at normal speed (including VFR).
+        return _announcedRate == 1.0 ? _filter.frameHandler->GetCurrentInputFrameRate() : PlaybackFps();
 
     case API_MSG_GET_INPUT_SOURCE_PATH:
-        SendString(hSenderWindow, copyData->dwData, _filter.GetVideoSourcePath().native());
+        if (_announcedRate != 1.0) {
+            // With a real file SVP prefers MediaInfo's original fps. A nonempty
+            // stream name makes SVP use the effective rate for this session.
+            SendString(hSenderWindow, copyData->dwData, std::format("VapourSynth-live-{}.mp4", GetCurrentProcessId()));
+        } else {
+            SendString(hSenderWindow, copyData->dwData, _filter.GetVideoSourcePath().native());
+        }
         return TRUE;
 
     case API_MSG_GET_INPUT_CODEC:
@@ -158,7 +225,7 @@ auto RemoteControl::HandleCopyData(HWND hSenderWindow, const COPYDATASTRUCT *cop
         return _filter.GetInputFormat().hdrLuminance;
 
     case API_MSG_GET_SOURCE_AVG_FPS:
-        return MainFrameServer::GetInstance().GetSourceAvgFrameRate();
+        return PlaybackFps();
 
     case API_MSG_GET_CURRENT_OUTPUT_FPS:
         return _filter.frameHandler->GetCurrentOutputFrameRate();

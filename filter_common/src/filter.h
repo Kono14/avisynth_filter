@@ -49,6 +49,9 @@ public:
     auto CheckTransform(const CMediaType *mtIn, const CMediaType *mtOut) -> HRESULT override;
     auto DecideBufferSize(IMemAllocator *pAlloc, ALLOCATOR_PROPERTIES *pProperties) -> HRESULT override;
     auto CompleteConnect(PIN_DIRECTION direction, IPin *pReceivePin) -> HRESULT override;
+#ifdef AVSF_VAPOURSYNTH
+    auto NewSegment(REFERENCE_TIME start, REFERENCE_TIME stop, double rate) -> HRESULT override;
+#endif
     auto StartStreaming() -> HRESULT override;
     auto Receive(IMediaSample *pSample) -> HRESULT override;
     auto BeginFlush() -> HRESULT override;
@@ -112,7 +115,7 @@ private:
     CMediaType _announcedOutputMediaType;
 
     bool _isInputMediaTypeChanged = false;
-    bool _needReloadScript = false;
+    std::atomic<bool> _needReloadScript = false;
 
     std::filesystem::path _videoSourcePath;
     std::vector<std::wstring> _videoFilterNames;
