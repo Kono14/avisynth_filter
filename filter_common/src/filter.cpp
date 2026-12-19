@@ -46,6 +46,10 @@ auto STDMETHODCALLTYPE CSynthFilter::NonDelegatingQueryInterface(REFIID riid, __
         return GetInterface(static_cast<ISpecifyPropertyPages *>(this), ppv);
     }
 
+    if (riid == __uuidof(ISpecifyPropertyPages2)) {
+        return GetInterface(static_cast<ISpecifyPropertyPages2 *>(this), ppv);
+    }
+
     return __super::NonDelegatingQueryInterface(riid, ppv);
 }
 
@@ -416,6 +420,21 @@ auto STDMETHODCALLTYPE CSynthFilter::GetPages(__RPC__out CAUUID *pPages) -> HRES
     }
 
     return S_OK;
+}
+
+auto STDMETHODCALLTYPE CSynthFilter::CreatePage(REFCLSID clsid, IPropertyPage **ppPage) -> HRESULT {
+    CheckPointer(ppPage, E_POINTER);
+    *ppPage = nullptr;
+
+    if (clsid != __uuidof(CSynthFilterPropSettings) && clsid != __uuidof(CSynthFilterPropStatus)) {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+
+    // Use this module's class factory even when the filter was loaded by path.
+    ATL::CComPtr<IClassFactory> factory;
+    HRESULT hr;
+    CheckHr(DllGetClassObject(clsid, IID_PPV_ARGS(&factory)));
+    return factory->CreateInstance(nullptr, IID_PPV_ARGS(ppPage));
 }
 
 auto CSynthFilter::ReloadScript(const std::filesystem::path &scriptPath) -> void {

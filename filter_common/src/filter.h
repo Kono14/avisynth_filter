@@ -11,6 +11,12 @@
 
 namespace SynthFilter {
 
+// MPC-HC asks for this extension before looking up registered property pages.
+// A different build registered under the same CLSIDs has its own singletons.
+struct __declspec(uuid("03481710-D73E-4674-839F-03EDE2D60ED8")) ISpecifyPropertyPages2 : ISpecifyPropertyPages {
+    virtual auto STDMETHODCALLTYPE CreatePage(REFCLSID clsid, IPropertyPage **ppPage) -> HRESULT = 0;
+};
+
 class
 #ifdef AVSF_AVISYNTH
     __declspec(uuid("e5e2c1a6-c90f-4247-8bf5-604fb180a932"))
@@ -19,7 +25,7 @@ class
 #endif
         CSynthFilter
     : public CVideoTransformFilter
-    , public ISpecifyPropertyPages {
+    , public ISpecifyPropertyPages2 {
 
     friend class CSynthFilterInputPin;
     friend class FrameHandler;
@@ -51,6 +57,9 @@ public:
 
     // ISpecifyPropertyPages
     auto STDMETHODCALLTYPE GetPages(__RPC__out CAUUID *pPages) -> HRESULT override;
+
+    // ISpecifyPropertyPages2
+    auto STDMETHODCALLTYPE CreatePage(REFCLSID clsid, IPropertyPage **ppPage) -> HRESULT override;
 
     constexpr auto GetInputFormat() const -> Format::VideoFormat { return _inputVideoFormat; }
     constexpr auto GetOutputFormat() const -> Format::VideoFormat { return _outputVideoFormat; }
